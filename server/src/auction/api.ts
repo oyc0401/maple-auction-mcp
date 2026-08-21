@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { BridgeErrorCode, WireFetchCommand, WireReply } from '@maple/shared';
+import { getClientVersion } from './clientVersion.js';
 
 export const MAPLE_AUCTION_API_BASE = 'https://api.mskr.nexon.com/v1';
 const ITEM_API_BASE = `${MAPLE_AUCTION_API_BASE}/market/web/items`;
@@ -51,7 +52,8 @@ export const NO_SESSION_MSG =
 
 // ===== 메이플 옥션 API 지식의 단일 소유처 =====
 // 확장(웹스토어 심사 필요)에 있던 헤더 구성이 여기로 왔다.
-// 넥슨이 x-client-version을 올리거나 헤더를 바꾸면 이 파일만 고치고 npm 릴리스하면 끝.
+// 헤더를 바꾸면 이 파일만 고치면 된다. 단 x-client-version은 넥슨이 조용히 올리는
+// 값이라 clientVersion.ts가 환경변수·캐시로 따로 관리한다.
 
 // api.mskr.nexon.com은 실제 웹 거래소가 보내는 클라이언트 식별 헤더를 요구한다.
 // 이게 없으면 쿠키가 유효해도 426(Upgrade Required)으로 튕긴다. 실측값: docs/API.md.
@@ -64,8 +66,8 @@ export function auctionHeaders(hasBody = false): Record<string, string> {
     accept: 'application/json, text/plain, */*',
     'x-platform': 'PC_WEB',
     'x-device-id': DEVICE_ID,
-    // 이게 없으면 426. 웹 거래소가 보내는 실측값(2026-08-22).
-    'x-client-version': '1.0.2',
+    // 이게 없으면 426. 값의 출처와 우선순위는 clientVersion.ts 참고.
+    'x-client-version': getClientVersion(),
   };
   if (hasBody) h['Content-Type'] = 'application/json';
   return h;
