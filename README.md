@@ -72,6 +72,20 @@ claude mcp add --scope user maple-auction -- npx -y maple-auction-mcp --api-key 
 
 ![메이플 경매장 검색 예시](docs/maple-auction-example.png)
 
+## 426 오류가 날 때
+
+넥슨이 웹 거래소를 패치하면 `x-client-version`이 올라갑니다. 서버가 낡은 값을
+보내면 로그인이 유효해도 모든 요청이 **HTTP 426**으로 튕기고, 재로그인해도
+바로 세션이 풀립니다.
+
+값을 직접 지정해 빠져나올 수 있습니다:
+
+```bash
+claude mcp remove maple-auction && claude mcp add --scope user maple-auction --   npx -y maple-auction-mcp --client-version 1.0.3
+```
+
+환경변수 `MAPLE_CLIENT_VERSION`도 같은 역할을 합니다.
+
 ## 개인정보 처리방침
 
 크롬 확장은 어떠한 데이터도 외부로 수집·전송하지 않습니다. 자세한 내용은 [개인정보 처리방침](docs/privacy-policy.md)을 참고하세요.

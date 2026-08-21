@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { BridgeErrorCode, WireFetchCommand, WireReply } from '@maple/shared';
+import { getClientVersion, setClientVersion } from './clientVersion.js';
+import { discoverClientVersion, ENTRY_HTML_URL } from './discoverClientVersion.js';
 
 export const MAPLE_AUCTION_API_BASE = 'https://api.mskr.nexon.com/v1';
 const ITEM_API_BASE = `${MAPLE_AUCTION_API_BASE}/market/web/items`;
@@ -10,6 +12,9 @@ const DAILY_LIMIT_URL = `${MAPLE_AUCTION_API_BASE}/market/web/daily-limit`;
 const WISHLIST_URL = `${MAPLE_AUCTION_API_BASE}/market/web/wishlists`;
 const AUTH_BASE = MAPLE_AUCTION_API_BASE;
 export const WISHLIST_MAX = 50;
+
+// 426이 연속으로 날 때 번들을 반복 다운로드하지 않기 위한 간격.
+const VERSION_PROBE_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface Identity {
   worldId: number;
@@ -31,6 +36,7 @@ export interface AuctionOk {
   ok: true;
   status?: number;
   data?: unknown;
+  bodyText?: string; // JSON이 아닌 응답(웹 거래소 HTML)을 읽어야 할 때
 }
 
 export interface AuctionErr {
@@ -40,6 +46,7 @@ export interface AuctionErr {
   error: string;
   status?: number;
   data?: unknown;
+  bodyText?: string;
 }
 
 export type AuctionReply = AuctionOk | AuctionErr;
@@ -51,7 +58,8 @@ export const NO_SESSION_MSG =
 
 // ===== 메이플 옥션 API 지식의 단일 소유처 =====
 // 확장(웹스토어 심사 필요)에 있던 헤더 구성이 여기로 왔다.
-// 넥슨이 x-client-version을 올리거나 헤더를 바꾸면 이 파일만 고치고 npm 릴리스하면 끝.
+// 헤더를 바꾸면 이 파일만 고치면 된다. 단 x-client-version은 넥슨이 조용히 올리는
+// 값이라 clientVersion.ts가 환경변수·캐시로 따로 관리한다.
 
 // api.mskr.nexon.com은 실제 웹 거래소가 보내는 클라이언트 식별 헤더를 요구한다.
 // 이게 없으면 쿠키가 유효해도 426(Upgrade Required)으로 튕긴다. 실측값: docs/API.md.
@@ -64,8 +72,8 @@ export function auctionHeaders(hasBody = false): Record<string, string> {
     accept: 'application/json, text/plain, */*',
     'x-platform': 'PC_WEB',
     'x-device-id': DEVICE_ID,
-    // 이게 없으면 426. 웹 거래소가 보내는 실측값(2026-07-09).
-    'x-client-version': '1.0.1',
+    // 이게 없으면 426. 값의 출처와 우선순위는 clientVersion.ts 참고.
+    'x-client-version': getClientVersion(),
   };
   if (hasBody) h['Content-Type'] = 'application/json';
   return h;
@@ -108,8 +116,8 @@ export class AuctionBridge implements AuctionTransport {
     // 구버전 확장의 res.json().catch(()=>null)과 동일한 관용: 비JSON은 null
     const data = w.bodyText != null ? parseJson(w.bodyText) : undefined;
     return w.ok
-      ? { id: w.id, ok: true, status: w.status, data }
-      : { id: w.id, ok: false, code: w.code, error: w.error, status: w.status, data };
+      ? { id: w.id, ok: true, status: w.status, data, bodyText: w.bodyText }
+      : { id: w.id, ok: false, code: w.code, error: w.error, status: w.status, data, bodyText: w.bodyText };
   }
 
   close(): Promise<void> {
@@ -145,9 +153,36 @@ export class MapleAuctionApi {
   // 원래 에러를 그대로 반환한다 — errorText가 사용자 안내(NO_SESSION_MSG)로 바꾼다.
   private async send(cmd: AuctionCommandInput): Promise<AuctionReply> {
     const reply = await this.transport.request(cmd);
-    if (reply.ok || reply.status !== 401 || cmd.fanout) return reply;
+    if (reply.ok) return reply;
+    if (reply.status === 426) return this.recoverClientVersion(cmd, reply);
+    if (reply.status !== 401 || cmd.fanout) return reply;
     const probe = await this.transport.request({ type: 'fetch', url: `${AUTH_BASE}/accounts`, method: 'GET', fanout: true });
     if (!probe.ok) return reply;
+    return this.transport.request(cmd);
+  }
+
+  // 426(Upgrade Required)은 넥슨이 웹 거래소를 패치해 x-client-version이 올라갔다는
+  // 신호다. 낡은 값을 계속 보내면 쿠키가 멀쩡해도 전 요청이 막히고 세션까지 무효화돼,
+  // 사용자는 재로그인만 반복하게 된다. 번들에서 현재 값을 실측해 갱신한 뒤 원 요청을
+  // 1회 재시도한다. 탐지가 실패하면 원래 에러를 그대로 돌려준다(동작 변화 없음).
+  //
+  // 실패한 요청 자체를 프로브로 재사용하지 않는 이유는 401 복구와 같다 —
+  // 검색 POST는 일일 한도를 소진한다.
+  private versionProbeAt = 0;
+
+  private async recoverClientVersion(cmd: AuctionCommandInput, reply: AuctionReply): Promise<AuctionReply> {
+    const now = Date.now();
+    if (now - this.versionProbeAt < VERSION_PROBE_COOLDOWN_MS) return reply;
+    this.versionProbeAt = now;
+
+    // HTML 라우트는 Node에서 403이라(WAF) 확장을 거쳐야 한다. 번들은 CDN이라 Node 직접.
+    const detected = await discoverClientVersion(async (url) => {
+      const r = await this.transport.request({ type: 'fetch', url, method: 'GET' });
+      return r.ok ? (r.bodyText ?? null) : null;
+    });
+    if (!detected || detected === getClientVersion()) return reply;
+
+    await setClientVersion(detected);
     return this.transport.request(cmd);
   }
 
