@@ -64,8 +64,8 @@ export function auctionHeaders(hasBody = false): Record<string, string> {
     accept: 'application/json, text/plain, */*',
     'x-platform': 'PC_WEB',
     'x-device-id': DEVICE_ID,
-    // 이게 없으면 426. 웹 거래소가 보내는 실측값(2026-07-09).
-    'x-client-version': '1.0.1',
+    // 이게 없으면 426. 웹 거래소가 보내는 실측값(2026-08-22).
+    'x-client-version': '1.0.2',
   };
   if (hasBody) h['Content-Type'] = 'application/json';
   return h;

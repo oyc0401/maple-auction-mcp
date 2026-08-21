@@ -18,7 +18,7 @@ describe('auctionHeaders', () => {
   it('실측 필수 헤더를 구성한다 (426 게이트 통과 세트)', () => {
     const h = auctionHeaders();
     expect(h['x-platform']).toBe('PC_WEB');
-    expect(h['x-client-version']).toBe('1.0.1');
+    expect(h['x-client-version']).toBe('1.0.2');
     expect(h['x-device-id']).toMatch(/^[0-9a-f]{32}$/);
     expect(h.accept).toContain('application/json');
     expect(h['Content-Type']).toBeUndefined();
